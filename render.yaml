@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: bondok-wa-host
+    runtime: node
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: MAX_SESSIONS
+        value: "3"
+      - key: RELAY_WS_URL
+        sync: false
+      - key: RELAY_SECRET
+        sync: false
