@@ -73,12 +73,26 @@ async function restoreBackups() {
 }
 
 http.createServer((req, res) => {
+  // كل المسارات ما عدا /health محتاجة مفتاح الخدمة — السيرفر على نت مفتوح
+  const authed = RELAY_SECRET && (req.headers.authorization || '') === 'Bearer ' + RELAY_SECRET;
   if (req.url === '/health' || req.url === '/') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify({ ok: true, sessions: sessions.ids(), max: MAX_SESSIONS }));
   }
-  res.writeHead(404, { 'content-type': 'application/json' });
-  res.end('{"error":"not found"}');
+  if (!authed) {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    return res.end('{"error":"unauthorized"}');
+  }
+  let raw = '';
+  req.on('data', (c) => { raw += c; if (raw.length > 2e6) req.destroy(); });
+  req.on('end', async () => {
+    let body = null;
+    try { body = raw ? JSON.parse(raw) : null; } catch { body = null; }
+    const out = await route(req.url, req.method, body);
+    const buf = Buffer.isBuffer(out.body) ? out.body : Buffer.from(JSON.stringify(out.body ?? {}));
+    res.writeHead(out.status, { 'content-type': out.contentType || 'application/json', 'cache-control': 'no-store' });
+    res.end(buf);
+  });
 }).listen(PORT, () => console.log('[http] listening on ' + PORT));
 
 if (RELAY_WS_URL && RELAY_SECRET) {
