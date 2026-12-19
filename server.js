@@ -8,7 +8,29 @@ const RELAY_WS_URL = process.env.RELAY_WS_URL || '';
 const RELAY_SECRET = process.env.RELAY_SECRET || '';
 const RELAY_HTTP = RELAY_WS_URL.replace(/^ws/, 'http').replace(/\/relay-bridge$/, '');
 
-const sessions = new Sessions({ max: MAX_SESSIONS });
+const backup = {
+  async registry() {
+    const r = await fetch(RELAY_HTTP + '/backup/registry', { headers: { Authorization: 'Bearer ' + RELAY_SECRET } });
+    if (!r.ok) return [];
+    const j = await r.json();
+    return Array.isArray(j.ids) ? j.ids : [];
+  },
+  async pull(id) {
+    const r = await fetch(RELAY_HTTP + '/backup/' + id, { headers: { Authorization: 'Bearer ' + RELAY_SECRET } });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && j.files ? j.files : null;
+  },
+  async push(id, files) {
+    await fetch(RELAY_HTTP + '/backup/' + id, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer ' + RELAY_SECRET, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files }),
+    });
+  },
+};
+
+const sessions = new Sessions({ max: MAX_SESSIONS, backup });
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{2,35}$/;
 
 const json = (status, body) => ({ status, contentType: 'application/json', body });
@@ -22,7 +44,7 @@ async function route(target, method, body) {
     if (method === 'POST') {
       const id = body && body.id;
       if (!SAFE_ID.test(String(id || ''))) return json(400, { error: 'invalid id' });
-      return json(200, sessions.create(id).body);
+      return json(200, (await sessions.create(id)).body);
     }
     return json(405, { error: 'method not allowed' });
   }
@@ -31,10 +53,10 @@ async function route(target, method, body) {
     const id = parts[1];
     if (!SAFE_ID.test(id)) return json(400, { error: 'invalid id' });
     const op = parts[2];
-    if (op === 'status') return json(200, sessions.status(id).body);
+    if (op === 'status') return json(200, (await sessions.status(id)).body);
     if (op === 'qr.png') return sessions.qr(id);
     if (op === 'send' && method === 'POST') return sessions.send(id, body);
-    if (op === 'reconnect' || op === 'logout' || op === 'reset') return json(200, sessions.action(id, op).body);
+    if (op === 'reconnect' || op === 'logout' || op === 'reset') return json(200, (await sessions.action(id, op)).body);
     return json(404, { error: 'not found' });
   }
 
@@ -43,21 +65,11 @@ async function route(target, method, body) {
   return json(404, { error: 'route not permitted' });
 }
 
-/* ---- restore session backups from the relay on boot (no QR needed if a backup exists) ---- */
+/* ---- restore session backups from the relay on boot, then keep them fresh ---- */
 async function restoreBackups() {
   if (!RELAY_HTTP || !RELAY_SECRET) return;
-  try {
-    const reg = await fetch(RELAY_HTTP + '/backup/registry', { headers: { Authorization: 'Bearer ' + RELAY_SECRET } });
-    if (!reg.ok) return console.log('[restore] registry unavailable: ' + reg.status);
-    const { ids = [] } = await reg.json();
-    for (const id of ids) {
-      if (!SAFE_ID.test(id)) continue;
-      // TODO(migration): GET /backup/<id>, write files into the session dir, start without QR.
-      console.log('[restore] slot ' + id + ' known to the relay');
-    }
-  } catch (e) {
-    console.log('[restore] failed: ' + String((e && e.message) || e));
-  }
+  await sessions.restoreAll();
+  setInterval(() => sessions.backupAll().catch(() => {}), 10 * 60 * 1000);
 }
 
 http.createServer((req, res) => {
