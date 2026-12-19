@@ -2,6 +2,15 @@ import http from 'node:http';
 import { startBridge } from './lib/bridge.js';
 import { Sessions } from './lib/sessions.js';
 
+/* ---- حاجز أمان: Baileys بيرمي أخطاء غير ملتقطة (bad-request, retry receipts) وده
+   كان بيوقّع السيرفر كله فيخرج 502 لكل الأوردرات. دلوقتي بنسجّلها ونكمّل. */
+process.on('unhandledRejection', (e) => {
+  console.log('[guard] unhandled rejection: ' + String((e && e.stack) || e).slice(0, 800));
+});
+process.on('uncaughtException', (e) => {
+  console.log('[guard] uncaught exception: ' + String((e && e.stack) || e).slice(0, 800));
+});
+
 const PORT = Number(process.env.PORT || 3000);
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 3);
 const RELAY_WS_URL = process.env.RELAY_WS_URL || '';
@@ -76,8 +85,15 @@ http.createServer((req, res) => {
   // كل المسارات ما عدا /health محتاجة مفتاح الخدمة — السيرفر على نت مفتوح
   const authed = RELAY_SECRET && (req.headers.authorization || '') === 'Bearer ' + RELAY_SECRET;
   if (req.url === '/health' || req.url === '/') {
+    const p = sessions.slots.get('pilots');
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    return res.end(JSON.stringify({ ok: true, sessions: sessions.ids(), max: MAX_SESSIONS }));
+    return res.end(JSON.stringify({
+      ok: true,
+      sessions: sessions.ids(),
+      max: MAX_SESSIONS,
+      pilots: p ? { state: p.state, number: p.number } : null,
+      up: Math.round(process.uptime()),
+    }));
   }
   if (!authed) {
     res.writeHead(401, { 'content-type': 'application/json' });
@@ -88,7 +104,12 @@ http.createServer((req, res) => {
   req.on('end', async () => {
     let body = null;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = null; }
-    const out = await route(req.url, req.method, body);
+    let out = { status: 500, body: { error: 'host error' } };
+    try {
+      out = await route(req.url, req.method, body);
+    } catch (e) {
+      out = { status: 502, body: { error: String((e && e.message) || e).slice(0, 200) } };
+    }
     const buf = Buffer.isBuffer(out.body) ? out.body : Buffer.from(JSON.stringify(out.body ?? {}));
     res.writeHead(out.status, { 'content-type': out.contentType || 'application/json', 'cache-control': 'no-store' });
     res.end(buf);
