@@ -65,6 +65,7 @@ async function route(target, method, body) {
     if (op === 'status') return json(200, (await sessions.status(id)).body);
     if (op === 'qr.png') return sessions.qr(id);
     if (op === 'send' && method === 'POST') return sessions.send(id, body);
+    if (op === 'profile' && method === 'POST') return sessions.setProfileName(id, body && body.name);
     if (op === 'reconnect' || op === 'logout' || op === 'reset') return json(200, (await sessions.action(id, op)).body);
     return json(404, { error: 'not found' });
   }
